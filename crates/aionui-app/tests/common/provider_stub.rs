@@ -35,7 +35,9 @@ pub const MESSAGES_PATH: &str = "/v1/messages";
 ///
 /// `input`, `cache_creation` and `cache_read` go to `message_start.message.usage`
 /// (`input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`);
-/// `output` goes to `message_delta.usage.output_tokens`.
+/// `output` goes to `message_delta.usage.output_tokens`. These are wire values:
+/// aionrs reports its input count as `input + cache_creation + cache_read`, so
+/// use non-zero cache counts when a test must tell the two apart.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
     pub input: u64,
@@ -172,7 +174,7 @@ pub struct RecordedRequest {
     pub path: String,
     /// Header names are lowercase.
     pub headers: Vec<(String, String)>,
-    /// The parsed JSON body (`Value::Null` when the body is not JSON).
+    /// The parsed JSON body.
     pub body: Value,
 }
 
@@ -250,30 +252,38 @@ impl ProviderStub {
     }
 
     /// Every request received so far, in arrival order, on any path.
+    /// Panics on a body that is not JSON, so no check can pass on an empty body.
     pub async fn requests(&self) -> Vec<RecordedRequest> {
         self.server
             .received_requests()
             .await
-            .unwrap_or_default()
+            .expect("wiremock records requests by default")
             .into_iter()
-            .map(|request| RecordedRequest {
-                path: request.url.path().to_owned(),
-                headers: request
+            .map(|request| {
+                let path = request.url.path().to_owned();
+                let body = serde_json::from_slice(&request.body).unwrap_or_else(|error| {
+                    panic!(
+                        "provider stub: {} {path} has a body that is not JSON: {error}",
+                        request.method
+                    )
+                });
+                let headers = request
                     .headers
                     .iter()
                     .map(|(name, value)| {
                         (
                             name.as_str().to_ascii_lowercase(),
-                            value.to_str().unwrap_or_default().to_owned(),
+                            String::from_utf8_lossy(value.as_bytes()).into_owned(),
                         )
                     })
-                    .collect(),
-                body: serde_json::from_slice(&request.body).unwrap_or(Value::Null),
+                    .collect();
+                RecordedRequest { path, headers, body }
             })
             .collect()
     }
 
     /// Wait until at least `count` requests have arrived; panics after `timeout`.
+    /// Callers should still assert the exact count once the flow is over.
     pub async fn wait_for_requests(&self, count: usize, timeout: Duration) -> Vec<RecordedRequest> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
@@ -289,6 +299,23 @@ impl ProviderStub {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+}
+
+/// Fail when this machine has an aionrs global config file.
+///
+/// aionrs merges `aion_config::config::global_config_path()` into every agent
+/// it builds (MCP servers, tool settings, prompt caching), and aionrs offers no
+/// supported way to point it elsewhere. Tests that compare exact tool
+/// definitions call this, so such a machine fails loudly instead of differing
+/// silently. The file is never read or changed here.
+pub fn assert_no_global_aionrs_config() {
+    let path = aion_config::config::global_config_path();
+    assert!(
+        !path.exists(),
+        "an aionrs global config exists at {}; aionrs merges it into every agent, so exact tool \
+         definitions cannot be compared on this machine. Run this test where that file does not exist.",
+        path.display()
+    );
 }
 
 /// Create an enabled `anthropic` provider row whose base URL is the stub,

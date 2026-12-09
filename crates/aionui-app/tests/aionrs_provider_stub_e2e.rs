@@ -7,7 +7,8 @@
 //! when the conversation sets no tool list (golden file).
 //!
 //! Re-record the golden with `AIONCORE_UPDATE_GOLDEN=1` only on code whose
-//! no-list behaviour is known to be unchanged.
+//! no-list behaviour is known to be unchanged. A recording run always fails;
+//! rerun without the variable to check the recorded file.
 
 mod common;
 
@@ -21,8 +22,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use common::provider_stub::{
-    MESSAGES_PATH, ProviderStub, RecordedRequest, Reply, STUB_API_KEY, Usage, seed_anthropic_provider,
-    wait_for_turn_completed,
+    MESSAGES_PATH, ProviderStub, RecordedRequest, Reply, STUB_API_KEY, Usage, assert_no_global_aionrs_config,
+    seed_anthropic_provider, wait_for_turn_completed,
 };
 use common::{body_json, build_app_in, get_with_token, json_with_token, setup_and_login};
 
@@ -176,6 +177,7 @@ fn names(tools: &Value) -> BTreeSet<String> {
 /// full schemas) are exactly the recorded ones.
 #[tokio::test]
 async fn aionrs_no_list_tool_defs_match_golden() {
+    assert_no_global_aionrs_config();
     let run = run_one_text_turn(json!({}), "which tools do you have", "none needed").await;
     let requests = run.stub.requests().await;
     assert_eq!(
@@ -190,7 +192,11 @@ async fn aionrs_no_list_tool_defs_match_golden() {
     if std::env::var_os(GOLDEN_ENV).is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&sent).unwrap())).unwrap();
-        eprintln!("recorded {}", path.display());
+        // A recording run compares nothing, so it must never count as a pass.
+        panic!(
+            "golden recorded at {}; rerun without {GOLDEN_ENV} to check it",
+            path.display()
+        );
     }
 
     let golden: Value = serde_json::from_str(
