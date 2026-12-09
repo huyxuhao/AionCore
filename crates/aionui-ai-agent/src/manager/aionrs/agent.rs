@@ -466,8 +466,9 @@ impl IAgentTask for AionrsAgentManager {
                     "Aionrs engine.run() completed, emitting Finish"
                 );
                 // Stored before Finish, so the turn's relay sees Finish only
-                // after the figure is readable. All-zero totals (a local
-                // command on a fresh session) carry no figure.
+                // after the figure is readable. All-zero totals (for example a
+                // turn that is only a local slash command, which aionrs
+                // reports with zero usage) carry no figure.
                 if usage != TurnTokenUsage::default()
                     && let Some(turn_id) = data.turn_id.clone()
                 {
