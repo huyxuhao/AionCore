@@ -14,7 +14,7 @@ use crate::message_cursor::{decode_message_cursor, encode_message_cursor};
 use crate::runtime_completion::RuntimeCompletionPublisher;
 use crate::runtime_persistence::{RuntimePersistenceCoordinator, RuntimeWriteKind};
 use crate::runtime_state::ConversationRuntimeStateService;
-use aionui_api_types::{ALLOWED_TOOLS_KEY, ChatFileRef, SessionRef, parse_allowed_tools};
+use aionui_api_types::{ALLOWED_TOOLS_KEY, ChatFileRef, SessionRef, TurnTokenUsage, parse_allowed_tools};
 use aionui_api_types::{
     ASSISTANT_MCP_BINDING_CHANGED_EVENT, ApprovalCheckResponse, AssistantConversationOverridesRequest,
     AssistantMcpBindingChanged, CancelConversationResponse, CloneConversationRequest, ConfirmRequest,
@@ -927,9 +927,20 @@ impl ConversationService {
     }
 
     pub async fn complete_turn(&self, user_id: &str, conversation_id: &str, turn_id: &str) {
+        self.complete_turn_with_usage(user_id, conversation_id, turn_id, None)
+            .await;
+    }
+
+    async fn complete_turn_with_usage(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+        turn_id: &str,
+        total_usage: Option<TurnTokenUsage>,
+    ) {
         let runtime = self.runtime_summary_for(conversation_id).await;
         self.completion_publisher(user_id)
-            .publish(conversation_id, turn_id, Some(runtime))
+            .publish(conversation_id, turn_id, Some(runtime), total_usage)
             .await;
     }
 
@@ -939,6 +950,7 @@ impl ConversationService {
         conversation_id: &str,
         turn_id: &str,
         was_deleting: bool,
+        total_usage: Option<TurnTokenUsage>,
     ) {
         if was_deleting {
             debug!(
@@ -948,7 +960,8 @@ impl ConversationService {
             return;
         }
 
-        self.complete_turn(user_id, conversation_id, turn_id).await;
+        self.complete_turn_with_usage(user_id, conversation_id, turn_id, total_usage)
+            .await;
     }
 }
 
@@ -3985,7 +3998,7 @@ impl ConversationService {
         {
             let mut turn_claim = turn_claim;
             let was_deleting = turn_claim.release();
-            self.complete_released_turn(user_id, conversation_id, &turn_id, was_deleting)
+            self.complete_released_turn(user_id, conversation_id, &turn_id, was_deleting, None)
                 .await;
             return Ok(self.send_message_response(conversation_id, user_msg_id, turn_id).await);
         }
@@ -4036,7 +4049,7 @@ impl ConversationService {
                 .await;
                 let mut turn_claim = turn_claim;
                 let was_deleting = turn_claim.release();
-                self.complete_released_turn(user_id, conversation_id, &turn_id, was_deleting)
+                self.complete_released_turn(user_id, conversation_id, &turn_id, was_deleting, None)
                     .await;
                 return Ok(self.send_message_response(conversation_id, user_msg_id, turn_id).await);
             }
@@ -4123,7 +4136,7 @@ impl ConversationService {
                 );
                 let mut turn_claim = turn_claim;
                 let was_deleting = turn_claim.release();
-                self.complete_released_turn(&request.user_id, &request.conversation_id, &turn_id, was_deleting)
+                self.complete_released_turn(&request.user_id, &request.conversation_id, &turn_id, was_deleting, None)
                     .await;
                 return Err(e.into());
             }
@@ -4151,7 +4164,7 @@ impl ConversationService {
                 .await;
                 let mut turn_claim = turn_claim;
                 let was_deleting = turn_claim.release();
-                self.complete_released_turn(&request.user_id, &request.conversation_id, &turn_id, was_deleting)
+                self.complete_released_turn(&request.user_id, &request.conversation_id, &turn_id, was_deleting, None)
                     .await;
                 return Ok(ConversationAgentTurnOutcome {
                     conversation_id: request.conversation_id.clone(),

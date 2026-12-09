@@ -15,10 +15,10 @@ use crate::runtime_state::TurnClaim;
 use crate::service::{
     ConversationService, MAX_SYSTEM_RESPONSE_CONTINUATIONS_PER_TURN, agent_error_top_level_code, persist_session_key,
 };
-use crate::stream_relay::{RelayOutcome, StreamRelay, SupersedingTipTotals, TurnAttemptSummary};
+use crate::stream_relay::{RelayOutcome, RelayTerminal, StreamRelay, SupersedingTipTotals, TurnAttemptSummary};
 use crate::turn_continuation_policy::{ContinuationDecision, TurnContinuationPolicy};
 use crate::turn_recovery_policy::{TurnRecoveryDecision, TurnRecoveryPolicy};
-use aionui_api_types::AgentErrorCode;
+use aionui_api_types::{AgentErrorCode, TurnTokenUsage};
 
 fn acp_backend_from_build_options(options: &BuildTaskOptions) -> Option<&str> {
     match &options.context.kind {
@@ -82,6 +82,8 @@ struct TurnAttemptResult {
     summary: TurnAttemptSummary,
     agent_type: AgentType,
     backend: Option<String>,
+    /// Token totals the agent reported for this turn, when it ended on Finish.
+    usage: Option<TurnTokenUsage>,
 }
 
 impl ConversationTurnOrchestrator {
@@ -272,6 +274,7 @@ impl ConversationTurnOrchestrator {
         let mut continuation_count = input.continuation_count;
         let continuation_policy = TurnContinuationPolicy::new(MAX_SYSTEM_RESPONSE_CONTINUATIONS_PER_TURN);
         let mut last_outcome = None;
+        let mut last_usage = None;
         let mut aggregate_summary = TurnAttemptSummary::default();
 
         while let Some((current_send, msg_id)) = pending_send.take() {
@@ -444,6 +447,11 @@ impl ConversationTurnOrchestrator {
                     ));
                 }
                 ContinuationDecision::Stop(_) => {
+                    // Read from the instance that ran this turn, while the turn
+                    // still holds its claim: no other run can replace the figure.
+                    if outcome.terminal == RelayTerminal::Finish {
+                        last_usage = agent.turn_usage(&input.turn_id);
+                    }
                     last_outcome = Some(outcome);
                     break;
                 }
@@ -455,6 +463,7 @@ impl ConversationTurnOrchestrator {
             summary: aggregate_summary,
             agent_type: agent.agent_type(),
             backend,
+            usage: last_usage,
         })
     }
 
@@ -477,6 +486,7 @@ impl ConversationTurnOrchestrator {
         let mut replay_started_at = None;
         let mut final_error_message;
         let mut auth_failure = false;
+        let mut final_usage = None;
 
         info!(conversation_id = %conv_id, turn_id = %turn_id, "conversation turn orchestrator started");
 
@@ -524,6 +534,7 @@ impl ConversationTurnOrchestrator {
                         "conversation turn auto replay completed"
                     );
                 }
+                final_usage = attempt_result.usage;
                 break false;
             }
             final_error_message = turn_attempt_error_message(&attempt_result.summary);
@@ -643,7 +654,7 @@ impl ConversationTurnOrchestrator {
 
         let was_deleting = turn_claim.release_for_turn(&turn_id);
         self.service
-            .complete_released_turn(&input.user_id, &conv_id, &turn_id, was_deleting)
+            .complete_released_turn(&input.user_id, &conv_id, &turn_id, was_deleting, final_usage)
             .await;
 
         ConversationTurnResult {

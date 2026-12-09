@@ -244,6 +244,20 @@ pub struct ConversationRuntimeSummary {
     pub supports_midturn_delivery: bool,
 }
 
+/// Running token totals of a conversation after a turn, as the agent engine
+/// reported them. Carried as `total_usage` in `turn.completed`, and only for
+/// a turn that ended well with at least one count above zero.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TurnTokenUsage {
+    /// Full provider input, cache creation and cache reads included.
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// Part of `input_tokens` written to a provider-side prompt cache.
+    pub cache_creation_tokens: u64,
+    /// Part of `input_tokens` read from a provider-side prompt cache.
+    pub cache_read_tokens: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EnsureConversationRuntimeResponse {
     pub recovered: bool,

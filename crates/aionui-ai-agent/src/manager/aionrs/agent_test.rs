@@ -344,3 +344,24 @@ async fn runtime_can_emit_error_and_finish() {
         other => panic!("Expected Finish, got {:?}", other),
     }
 }
+
+#[tokio::test]
+async fn turn_usage_is_only_returned_for_its_own_turn() {
+    let agent = AionrsAgentManager::new("conv-usage".into(), "/project".into(), make_test_config(), None)
+        .await
+        .unwrap();
+    assert_eq!(agent.turn_usage("turn-1"), None);
+
+    let usage = TurnTokenUsage {
+        input_tokens: 150,
+        output_tokens: 7,
+        cache_creation_tokens: 20,
+        cache_read_tokens: 30,
+    };
+    agent.set_last_turn_usage(Some(("turn-1".into(), usage)));
+    assert_eq!(agent.turn_usage("turn-1"), Some(usage));
+    assert_eq!(agent.turn_usage("turn-2"), None);
+
+    agent.set_last_turn_usage(None);
+    assert_eq!(agent.turn_usage("turn-1"), None);
+}

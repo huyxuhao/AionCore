@@ -404,6 +404,17 @@ impl AgentInstance {
         }
     }
 
+    /// Token totals after the run that served `turn_id`. Only aionrs reports
+    /// them; every other variant has none.
+    pub fn turn_usage(&self, turn_id: &str) -> Option<aionui_api_types::TurnTokenUsage> {
+        match self {
+            Self::Aionrs(m) => m.turn_usage(turn_id),
+            Self::Acp(_) | Self::Session(_) => None,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Mock(_) => None,
+        }
+    }
+
     /// Get the current session mode.
     pub async fn get_mode(&self) -> Result<aionui_api_types::AgentModeResponse, AgentError> {
         match self {

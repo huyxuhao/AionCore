@@ -17,7 +17,7 @@ use aion_protocol::commands::{ApprovalScope, SessionMode};
 use aion_protocol::{ToolApprovalManager, ToolApprovalResult};
 use aionui_api_types::{
     AcpConfigOptionDto, AcpConfigSelectOptionDto, AgentModeResponse, ConfigOptionConfirmation,
-    GetConfigOptionsResponse, SetConfigOptionResponse, SlashCommandItem,
+    GetConfigOptionsResponse, SetConfigOptionResponse, SlashCommandItem, TurnTokenUsage,
 };
 use aionui_common::{
     AgentKillReason, AgentType, Confirmation, ConversationStatus, ErrorChain, TimestampMs, generate_short_id, now_ms,
@@ -125,6 +125,10 @@ pub struct AionrsAgentManager {
     cancel_notify: Arc<Notify>,
     /// Signalled after an in-flight turn emits its terminal event.
     turn_finished_notify: Arc<Notify>,
+    /// Token totals of the last run that ended well, keyed by the turn id it
+    /// ran for. Reset at the start of every run, so a cancelled or failed run
+    /// never leaves an earlier run's figure behind.
+    last_turn_usage: std::sync::Mutex<Option<(String, TurnTokenUsage)>>,
 }
 
 impl Drop for AionrsAgentManager {
@@ -305,7 +309,12 @@ impl AionrsAgentManager {
             final_input_dump,
             cancel_notify: Arc::new(Notify::new()),
             turn_finished_notify: Arc::new(Notify::new()),
+            last_turn_usage: std::sync::Mutex::new(None),
         })
+    }
+
+    fn set_last_turn_usage(&self, value: Option<(String, TurnTokenUsage)>) {
+        *self.last_turn_usage.lock().unwrap_or_else(|e| e.into_inner()) = value;
     }
 
     fn request_stop(&self, reason: Option<AgentKillReason>, operation: &'static str) -> bool {
@@ -442,6 +451,7 @@ impl IAgentTask for AionrsAgentManager {
             .send(AgentStreamEvent::BackendTurnBound(turn_anchor.clone()));
 
         let mut engine = self.engine.lock().await;
+        self.set_last_turn_usage(None);
         engine.set_next_turn_id(Some(turn_anchor));
 
         // aionrs's own log lines (a refused tool call, for one) carry no
@@ -470,12 +480,31 @@ impl IAgentTask for AionrsAgentManager {
         self.runtime.bump_activity();
 
         let send_result = match result {
-            Some(Ok(_)) => {
+            Some(Ok(run)) => {
+                let usage = TurnTokenUsage {
+                    input_tokens: run.usage.input_tokens,
+                    output_tokens: run.usage.output_tokens,
+                    cache_creation_tokens: run.usage.cache_creation_tokens,
+                    cache_read_tokens: run.usage.cache_read_tokens,
+                };
                 info!(
                     conversation_id = %self.runtime.conversation_id(),
                     elapsed_ms,
+                    input_tokens = usage.input_tokens,
+                    output_tokens = usage.output_tokens,
+                    cache_creation_tokens = usage.cache_creation_tokens,
+                    cache_read_tokens = usage.cache_read_tokens,
                     "Aionrs engine.run() completed, emitting Finish"
                 );
+                // Stored before Finish, so the turn's relay sees Finish only
+                // after the figure is readable. All-zero totals (for example a
+                // turn that is only a local slash command, which aionrs
+                // reports with zero usage) carry no figure.
+                if usage != TurnTokenUsage::default()
+                    && let Some(turn_id) = data.turn_id.clone()
+                {
+                    self.set_last_turn_usage(Some((turn_id, usage)));
+                }
                 self.runtime.emit_finish(None);
                 Ok(())
             }
@@ -591,6 +620,13 @@ impl AionrsAgentManager {
 
     pub fn get_confirmations(&self) -> Vec<Confirmation> {
         self.confirmations.read().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// Token totals after the run that served `turn_id`, if that run ended
+    /// well with at least one count above zero. Any other turn id gets `None`.
+    pub fn turn_usage(&self, turn_id: &str) -> Option<TurnTokenUsage> {
+        let slot = self.last_turn_usage.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref().filter(|(id, _)| id == turn_id).map(|(_, usage)| *usage)
     }
 
     pub fn check_approval(&self, action: &str, _command_type: Option<&str>) -> bool {
