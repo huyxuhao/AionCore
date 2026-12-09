@@ -8,7 +8,7 @@ use aion_config::config::{McpServerConfig, TransportType};
 use aion_types::message::ImageInputCapability;
 use aionui_api_types::{
     AionrsBuildExtra, ForkSpec, ModelImageInputCapability, ModelOpenAiApiMode, ModelSettings, SessionMcpServer,
-    SessionMcpTransport, TEAM_MCP_SERVER_NAME, TeamMcpStdioConfig,
+    SessionMcpTransport, TEAM_MCP_SERVER_NAME, TeamMcpStdioConfig, TeamToolName,
 };
 use aionui_common::ProviderWithModel;
 use aionui_db::IMcpServerRepository;
@@ -53,6 +53,22 @@ pub(super) async fn build(
 ) -> Result<AgentInstance, AgentError> {
     let mut overrides = build_context.config;
     let resolved_skills = overrides.skills.clone();
+    let allowed_tools = build_context.allowed_tools;
+    if let Some(names) = &allowed_tools {
+        // Count only: tool names stay out of production logs.
+        info!(
+            conversation_id = %ctx.conversation_id,
+            allowed_tool_count = names.len(),
+            "Aionrs tool allow-list applied"
+        );
+        let team_send_message = TeamToolName::TeamSendMessage.as_str();
+        if build_context.belongs_to_team && !names.iter().any(|name| name == team_send_message) {
+            warn!(
+                conversation_id = %ctx.conversation_id,
+                "Team agent allowed_tools does not include {team_send_message}; it cannot report to its team"
+            );
+        }
+    }
 
     // Merge preset assistant rules into system_prompt (used as custom_prompt
     // in aionrs's build_system_prompt). Mirrors the old architecture's
@@ -200,6 +216,7 @@ pub(super) async fn build(
         bedrock_config,
         runtime_env: ctx.runtime_env,
         prompt_dump_dir: crate::dev_prompt_dump::dump_dir_for_data_dir(&deps.data_dir, deps.dump_prompts),
+        allowed_tools,
     };
 
     if let Some(system_prompt) = config.system_prompt.as_deref()
@@ -1139,6 +1156,77 @@ mod tests {
             config.args.as_ref(),
             Some(&vec!["-y".to_owned(), "@upstash/context7-mcp".to_owned()])
         );
+    }
+
+    /// A list of allowed tools does not need ToolSearch for MCP tools only
+    /// because every MCP server the factory builds for aionrs sends full tool
+    /// schemas (`deferred: Some(false)`; aionrs's own default would send
+    /// name-only stubs). Pins that for every kind the factory builds.
+    #[tokio::test]
+    async fn every_mcp_server_kind_built_for_aionrs_sends_full_schemas() {
+        // An absolute, existing command, so no runtime resolution is needed.
+        let command = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let stdio_config = serde_json::json!({ "command": command, "args": [] }).to_string();
+        let mut kinds: Vec<(String, McpServerConfig)> = Vec::new();
+
+        for (transport, config) in [
+            ("stdio", stdio_config.as_str()),
+            ("http", r#"{"url":"http://127.0.0.1:1/mcp"}"#),
+            ("streamable_http", r#"{"url":"http://127.0.0.1:1/mcp"}"#),
+            ("sse", r#"{"url":"http://127.0.0.1:1/sse"}"#),
+        ] {
+            let row = make_row(transport, transport, config, true, false);
+            let built = row_to_mcp_server_config(&row, "user", "conv", test_broadcaster())
+                .await
+                .unwrap_or_else(|e| panic!("row {transport}: {e}"));
+            kinds.push((format!("row {transport}"), built));
+        }
+
+        let url = "http://127.0.0.1:1/mcp".to_owned();
+        for transport in [
+            SessionMcpTransport::Stdio {
+                command: command.clone(),
+                args: vec![],
+                env: HashMap::new(),
+            },
+            SessionMcpTransport::Http {
+                url: url.clone(),
+                headers: HashMap::new(),
+            },
+            SessionMcpTransport::Sse {
+                url: url.clone(),
+                headers: HashMap::new(),
+            },
+            SessionMcpTransport::StreamableHttp {
+                url: url.clone(),
+                headers: HashMap::new(),
+            },
+        ] {
+            let label = format!("session {transport:?}");
+            let server = SessionMcpServer {
+                id: "s".into(),
+                name: "s".into(),
+                transport,
+            };
+            let built = session_server_to_mcp_server_config(&server, "user", "conv", test_broadcaster())
+                .await
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            kinds.push((label, built));
+        }
+
+        let team = team_mcp_to_config(&TeamMcpStdioConfig {
+            team_id: "team".into(),
+            port: 1,
+            token: "tok".into(),
+            slot_id: "slot".into(),
+            binary_path: command.clone(),
+        });
+        kinds.extend(team.into_iter().map(|(name, built)| (format!("team {name}"), built)));
+
+        assert_eq!(kinds.len(), 9, "every kind is covered");
+        for (label, built) in kinds {
+            assert_eq!(built.deferred, Some(false), "{label} must send full tool schemas");
+        }
     }
 
     struct ProviderMappingCase<'a> {

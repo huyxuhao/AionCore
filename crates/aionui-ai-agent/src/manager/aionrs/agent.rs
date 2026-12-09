@@ -9,6 +9,7 @@ use aion_agent::bootstrap::AgentBootstrap;
 use aion_agent::engine::AgentEngine;
 use aion_agent::output::OutputSink;
 use aion_agent::session::Session;
+use aion_agent::tool_policy::ToolPolicy;
 use aion_config::compat::ProviderCompat;
 use aion_config::config::{CliArgs, Config, McpServerConfig, ProviderType};
 use aion_mcp::manager::McpManager;
@@ -24,7 +25,7 @@ use aionui_common::{
 use serde_json::Value;
 use tokio::sync::{Mutex, Notify, broadcast};
 use tokio::time::timeout;
-use tracing::{debug, error, info, warn};
+use tracing::{Instrument, debug, error, info, warn};
 
 use crate::agent_runtime::AgentRuntime;
 use crate::agent_task::IAgentTask;
@@ -220,6 +221,11 @@ impl AionrsAgentManager {
         let provider_label = config.provider_label.clone();
 
         let mut bootstrap = AgentBootstrap::new(config, &workspace, sink).runtime_env(runtime_env);
+        if let Some(names) = &config_extra.allowed_tools {
+            // aionrs enforces the policy on the tool definitions it sends and
+            // again right before a requested tool runs.
+            bootstrap = bootstrap.tool_policy(ToolPolicy::allow_only(names.iter().cloned()));
+        }
         if let Some(session) = resume_session {
             info!(
                 conversation_id = %conversation_id,
@@ -236,6 +242,21 @@ impl AionrsAgentManager {
             .map_err(|e| AgentError::internal(format!("Agent bootstrap failed: {e}")))?;
 
         let mut engine = result.engine;
+        if let Some(names) = &config_extra.allowed_tools {
+            let registered = engine.tool_names();
+            let unmatched: Vec<&str> = names
+                .iter()
+                .filter(|name| !registered.contains(*name))
+                .map(String::as_str)
+                .collect();
+            if !unmatched.is_empty() {
+                warn!(
+                    conversation_id = %conversation_id,
+                    unmatched = ?unmatched,
+                    "allowed_tools names match no registered tool"
+                );
+            }
+        }
         if !is_resume && let Err(e) = engine.init_session(&provider_label, &workspace, Some(&conversation_id)) {
             error!(
                 conversation_id = %conversation_id,
@@ -423,8 +444,18 @@ impl IAgentTask for AionrsAgentManager {
         let mut engine = self.engine.lock().await;
         engine.set_next_turn_id(Some(turn_anchor));
 
+        // aionrs's own log lines (a refused tool call, for one) carry no
+        // conversation id. This span adds it. Its target is aionrs's, because
+        // the aionrs log file only enables `aion_*` targets
+        // (`aionui-app/src/bootstrap/tracing_init.rs`); a span under any other
+        // target would not reach that file.
+        let run_span = tracing::info_span!(
+            target: "aion_agent",
+            "aionrs_run",
+            conversation_id = %self.runtime.conversation_id()
+        );
         let result = tokio::select! {
-            res = engine.run_with_blocks(content_blocks, &data.msg_id) => Some(res),
+            res = engine.run_with_blocks(content_blocks, &data.msg_id).instrument(run_span) => Some(res),
             _ = self.cancel_notify.notified() => {
                 info!(
                     conversation_id = %self.runtime.conversation_id(),

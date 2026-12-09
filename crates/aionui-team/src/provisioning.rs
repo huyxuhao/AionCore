@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use aionui_ai_agent::IWorkerTaskManager;
 use aionui_api_types::{
-    AddAgentRequest, GetConfigOptionsResponse, McpRuntimeSnapshot, SetConfigOptionRequest, SetConfigOptionResponse,
-    TeamAgentInput, TeamMcpSelection, TeamToolTransport, assistant_mcp_binding_fingerprint,
+    ALLOWED_TOOLS_KEY, AddAgentRequest, GetConfigOptionsResponse, McpRuntimeSnapshot, SetConfigOptionRequest,
+    SetConfigOptionResponse, TeamAgentInput, TeamMcpSelection, TeamToolTransport, assistant_mcp_binding_fingerprint,
 };
 use aionui_common::{AgentKillReason, AgentType, ProviderWithModel, generate_id};
 use aionui_db::models::{AgentMetadataRow, TeamRow};
@@ -52,6 +52,8 @@ struct NewAgentProvisioning {
     assistant_id: Option<String>,
     workspace: Option<String>,
     session_mode: Option<String>,
+    /// Validated list of allowed tools to write into the member's extra.
+    allowed_tools: Option<serde_json::Value>,
 }
 
 pub(crate) struct PersistSpawnedAgentRequest {
@@ -62,6 +64,9 @@ pub(crate) struct PersistSpawnedAgentRequest {
     pub backend: String,
     pub model: String,
     pub assistant_id: Option<String>,
+    /// The conversation of the agent that asked for the spawn. Its list of
+    /// allowed tools, if any, is copied to the new member.
+    pub caller_conversation_id: String,
 }
 
 pub struct TeamConversationCreateRequest {
@@ -101,6 +106,11 @@ pub trait TeamConversationProvisioningPort: Send + Sync {
     async fn conversation_workspace(&self, conversation_id: &str) -> Result<Option<String>, TeamError>;
 
     async fn conversation_assistant_id(&self, conversation_id: &str) -> Result<Option<String>, TeamError>;
+
+    /// The conversation's stored list of allowed tools (`None`: no list). An
+    /// unreadable stored list is an error, never "no list". Deliberately no
+    /// default body: every implementation must answer it.
+    async fn conversation_allowed_tools(&self, conversation_id: &str) -> Result<Option<Vec<String>>, TeamError>;
 
     async fn create_team_temp_workspace(&self, user_id: &str, team_id: &str) -> Result<String, TeamError>;
 
@@ -286,6 +296,7 @@ impl TeamAgentProvisioner {
                 shared_workspace,
                 None,
                 Some(&leader_mcp_selection),
+                leader_input.allowed_tools.as_ref(),
             )
             .await?;
 
@@ -342,6 +353,7 @@ impl TeamAgentProvisioner {
                     Some(&team_workspace),
                     None,
                     Some(&mcp_selection),
+                    input.allowed_tools.as_ref(),
                 )
                 .await?;
             agents.push(TeamAgent {
@@ -412,6 +424,7 @@ impl TeamAgentProvisioner {
                     assistant_id,
                     workspace: Some(workspace),
                     session_mode: row.session_mode.clone(),
+                    allowed_tools: req.allowed_tools,
                 },
                 Some(&mcp_selection),
             )
@@ -454,6 +467,14 @@ impl TeamAgentProvisioner {
             .await?
             .ok_or_else(|| TeamError::TeamNotFound(req.team_id.clone()))?;
         let mut team = Team::from_row(&row)?;
+        // What a limited agent creates is never less limited: the caller's list
+        // goes to the new member (and `create()` refuses it for one that is not
+        // aionrs). An unreadable list stops the spawn.
+        let allowed_tools = self
+            .conversation_port
+            .conversation_allowed_tools(&req.caller_conversation_id)
+            .await?
+            .map(serde_json::Value::from);
         let workspace = self.workspace_resolver().resolve_for_new_agent(&row, &team).await?;
         // Resolve the global MCP selection once for this spawned agent.
         let mcp_selection = self
@@ -472,6 +493,7 @@ impl TeamAgentProvisioner {
                     assistant_id: req.assistant_id,
                     workspace: Some(workspace),
                     session_mode: row.session_mode.clone(),
+                    allowed_tools,
                 },
                 Some(&mcp_selection),
             )
@@ -714,6 +736,7 @@ impl TeamAgentProvisioner {
                 input.workspace.as_deref(),
                 input.session_mode.as_deref(),
                 mcp_selection,
+                input.allowed_tools.as_ref(),
             )
             .await?;
         Ok(TeamAgent {
@@ -744,6 +767,7 @@ impl TeamAgentProvisioner {
         workspace: Option<&str>,
         session_mode: Option<&str>,
         mcp_selection: Option<&TeamMcpSelection>,
+        allowed_tools: Option<&serde_json::Value>,
     ) -> Result<ProvisionedConversation, TeamError> {
         let cli_metadata = cli_backend_metadata(&self.agent_metadata_repo, user_id, backend).await?;
         let agent_type = agent_type_for_backend(cli_metadata.as_ref(), backend)?;
@@ -759,6 +783,7 @@ impl TeamAgentProvisioner {
             cli_metadata.as_ref(),
             session_mode,
             mcp_selection,
+            allowed_tools,
         );
         let provider_id = if agent_type == AgentType::Aionrs {
             self.resolve_provider_for_model(user_id, model)
@@ -866,6 +891,7 @@ impl TeamAgentProvisioner {
         cli_metadata: Option<&AgentMetadataRow>,
         session_mode: Option<&str>,
         mcp_selection: Option<&TeamMcpSelection>,
+        allowed_tools: Option<&serde_json::Value>,
     ) -> serde_json::Value {
         let session_mode = session_mode
             .map(str::trim)
@@ -907,6 +933,10 @@ impl TeamAgentProvisioner {
                 serde_json::to_value(&selection.mcp_statuses).unwrap_or(serde_json::Value::Array(Vec::new()));
             extra["assistant_mcp_fingerprint"] =
                 serde_json::Value::String(assistant_mcp_binding_fingerprint(&selection.selected_ids));
+        }
+        if let Some(allowed_tools) = allowed_tools {
+            // `create()` checks it again, and refuses it for a member that is not aionrs.
+            extra[ALLOWED_TOOLS_KEY] = allowed_tools.clone();
         }
         extra
     }
@@ -1054,6 +1084,10 @@ mod tests {
         }
 
         async fn conversation_assistant_id(&self, _conversation_id: &str) -> Result<Option<String>, TeamError> {
+            Ok(None)
+        }
+
+        async fn conversation_allowed_tools(&self, _conversation_id: &str) -> Result<Option<Vec<String>>, TeamError> {
             Ok(None)
         }
 
@@ -1674,6 +1708,7 @@ mod tests {
             Arc::new(Mutex::new(serde_json::json!({}))),
         );
         let inputs = vec![TeamAgentInput {
+            allowed_tools: None,
             name: "Lead".into(),
             role: "lead".into(),
             backend: Some("aionrs".into()),
@@ -1768,6 +1803,7 @@ mod tests {
             None,
             None,
             Some(&selection),
+            None,
         );
 
         // Final snapshot inputs are explicit; no request-only fields leak in.
@@ -1793,6 +1829,7 @@ mod tests {
             None,
             Some("/ws"),
             AgentType::Acp,
+            None,
             None,
             None,
             None,

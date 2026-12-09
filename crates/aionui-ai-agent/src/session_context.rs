@@ -74,6 +74,10 @@ pub struct AionrsSessionBuildContext {
     pub config: AionrsBuildExtra,
     pub team: Option<TeamSessionBinding>,
     pub belongs_to_team: bool,
+    /// The conversation's list of allowed tools (`extra.allowed_tools`), read
+    /// on its own from the stored extra, never through `config`. `None`: no
+    /// list, every registered tool is available.
+    pub allowed_tools: Option<Vec<String>>,
 }
 
 impl AgentSessionContext {

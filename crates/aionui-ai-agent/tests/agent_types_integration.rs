@@ -90,6 +90,7 @@ impl IMockAgent for TypedMockAgent {}
 
 fn make_aionrs_config() -> AionrsResolvedConfig {
     AionrsResolvedConfig {
+        allowed_tools: None,
         provider: "anthropic".into(),
         api_key: "sk-test-key".into(),
         model: "claude-sonnet-4-20250514".into(),
@@ -187,6 +188,7 @@ async fn collect_idle_ignores_aionrs_agent_type() {
                 session_snapshot: None,
             })),
             AgentType::Aionrs => AgentSessionKind::Aionrs(Box::new(AionrsSessionBuildContext {
+                allowed_tools: None,
                 config: Default::default(),
                 team: None,
                 belongs_to_team: false,

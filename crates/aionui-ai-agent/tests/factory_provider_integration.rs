@@ -122,6 +122,7 @@ fn make_aionrs_options(
         runtime_env: vec![],
         team: None,
         kind: AgentSessionKind::Aionrs(Box::new(AionrsSessionBuildContext {
+            allowed_tools: None,
             config,
             team: None,
             belongs_to_team: false,

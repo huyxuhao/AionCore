@@ -1906,6 +1906,7 @@ impl TeamSession {
                 backend,
                 model,
                 assistant_id: Some(assistant_id.to_owned()),
+                caller_conversation_id: caller.conversation_id.clone(),
             })
             .await?;
 

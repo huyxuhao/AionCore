@@ -8,7 +8,9 @@ use aionui_ai_agent::session_context::{
 };
 use aionui_ai_agent::shared_kernel::{ConfigKey, ConfigValue, ModeId, ModelId, PersistedSessionState};
 use aionui_ai_agent::types::BuildTaskOptions;
-use aionui_api_types::{AcpBuildExtra, AionrsBuildExtra, TeamSessionBinding};
+use aionui_api_types::{
+    ALLOWED_TOOLS_KEY, AcpBuildExtra, AionrsBuildExtra, TeamSessionBinding, allowed_tools_from_extra,
+};
 use aionui_common::{AgentType, WorkspacePathValidationError, validate_workspace_path_availability};
 use aionui_db::models::ConversationRow;
 use aionui_db::{IAcpSessionRepository, IAgentMetadataRepository};
@@ -201,7 +203,7 @@ impl<'a> SessionContextBuilder<'a> {
                 .map(|context| AgentSessionKind::Acp(Box::new(context))),
             AgentType::Aionrs => Ok(AgentSessionKind::Aionrs(Box::new(build_aionrs_context(
                 row, extra, team, seed,
-            )))),
+            )?))),
             // Antigravity reuses the ACP build context's SHAPE (a CLI agent with
             // a workspace, MCP servers, skills and a resume anchor) but never the
             // ACP factory: agy does not speak ACP.
@@ -447,7 +449,14 @@ fn build_aionrs_context(
     extra: serde_json::Value,
     team: Option<TeamSessionBinding>,
     permission_seed: Option<AionrsRuntimePermissionSeed>,
-) -> AionrsSessionBuildContext {
+) -> Result<AionrsSessionBuildContext, ConversationError> {
+    // Fail closed: the list of allowed tools is read on its own, before the
+    // typed parse below, because that parse falls back to defaults when ANY
+    // key is malformed. A list that cannot be read stops the build; it is
+    // never treated as "no list".
+    let allowed_tools = allowed_tools_from_extra(&extra).map_err(|reason| {
+        ConversationError::internal(format!("stored extra.{ALLOWED_TOOLS_KEY} is invalid: {reason}"))
+    })?;
     let mut config: AionrsBuildExtra = match serde_json::from_value(extra.clone()) {
         Ok(config) => config,
         Err(err) => {
@@ -469,11 +478,12 @@ fn build_aionrs_context(
     if !belongs_to_team && let Some(seed) = permission_seed {
         apply_runtime_permission_seed(seed, row, &mut config);
     }
-    AionrsSessionBuildContext {
+    Ok(AionrsSessionBuildContext {
         config,
         team,
         belongs_to_team,
-    }
+        allowed_tools,
+    })
 }
 
 /// Applies the persisted runtime permission to the rebuild seed, honoring
@@ -1403,7 +1413,8 @@ mod tests {
             serde_json::json!({ "session_mode": "default" }),
             None,
             Some(aionrs_seed("auto", Some("yolo"))),
-        );
+        )
+        .unwrap();
         assert_eq!(ctx.config.session_mode.as_deref(), Some("yolo"));
     }
 
@@ -1416,7 +1427,8 @@ mod tests {
             serde_json::json!({ "session_mode": "auto_edit" }),
             None,
             Some(aionrs_seed("auto", Some("yolo"))),
-        );
+        )
+        .unwrap();
         assert_eq!(ctx.config.session_mode.as_deref(), Some("yolo"));
     }
 
@@ -1429,7 +1441,8 @@ mod tests {
             serde_json::json!({ "session_mode": "default" }),
             None,
             Some(aionrs_seed("fixed", Some("yolo"))),
-        );
+        )
+        .unwrap();
         assert_eq!(ctx.config.session_mode.as_deref(), Some("default"));
     }
 
@@ -1449,8 +1462,45 @@ mod tests {
             serde_json::json!({ "session_mode": "auto_edit" }),
             team,
             Some(aionrs_seed("auto", Some("yolo"))),
-        );
+        )
+        .unwrap();
         assert_eq!(ctx.config.session_mode.as_deref(), Some("auto_edit"));
+    }
+
+    #[test]
+    fn aionrs_allowed_tools_are_read_on_their_own_and_survive_a_bad_other_key() {
+        let extra = serde_json::json!({ "allowed_tools": ["Read", "Grep"], "max_turns": "not a number" });
+        let limited = row("aionrs", extra.clone(), None);
+        let ctx = build_aionrs_context(&limited, extra, None, None).unwrap();
+        assert_eq!(ctx.allowed_tools, Some(vec!["Read".to_owned(), "Grep".to_owned()]));
+        assert_eq!(
+            ctx.config.max_turns, None,
+            "the typed parse still falls back to defaults; the list does not depend on it"
+        );
+
+        let no_list = serde_json::json!({ "max_turns": 3 });
+        let unlimited = row("aionrs", no_list.clone(), None);
+        let ctx = build_aionrs_context(&unlimited, no_list, None, None).unwrap();
+        assert_eq!(ctx.allowed_tools, None, "no key: no list, as before");
+    }
+
+    #[test]
+    fn aionrs_unreadable_allowed_tools_fail_the_build() {
+        for bad in [
+            serde_json::json!("Read"),
+            serde_json::Value::Null,
+            serde_json::json!([""]),
+        ] {
+            let extra = serde_json::json!({ "allowed_tools": bad });
+            let broken = row("aionrs", extra.clone(), None);
+            let err = build_aionrs_context(&broken, extra, None, None)
+                .err()
+                .unwrap_or_else(|| panic!("the build must fail for allowed_tools={bad}"));
+            assert!(
+                matches!(&err, ConversationError::Internal { reason } if reason.starts_with("stored extra.allowed_tools is invalid: ")),
+                "{err:?}"
+            );
+        }
     }
 
     // ELECTRON-3Q0 fix C: the auto-replay must see attempt 1's mid-turn anchor

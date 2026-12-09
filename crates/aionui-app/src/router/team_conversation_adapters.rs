@@ -518,6 +518,25 @@ impl TeamConversationProvisioningPort for TeamConversationAdapters {
             .map(str::to_owned))
     }
 
+    async fn conversation_allowed_tools(&self, conversation_id: &str) -> Result<Option<Vec<String>>, TeamError> {
+        // Fail closed: a missing row or unreadable extra is an error, never "no list".
+        let user_id = self.require_owner_user_id(conversation_id).await?;
+        let row = self
+            .conversation_repo
+            .get(&user_id, conversation_id)
+            .await?
+            .ok_or_else(|| TeamError::InvalidRequest(format!("conversation not found: {conversation_id}")))?;
+        let extra: serde_json::Value = serde_json::from_str(&row.extra).map_err(|error| {
+            TeamError::InvalidRequest(format!("conversation {conversation_id} has unreadable extra: {error}"))
+        })?;
+        aionui_api_types::allowed_tools_from_extra(&extra).map_err(|reason| {
+            TeamError::InvalidRequest(format!(
+                "conversation {conversation_id} has an unreadable {}: {reason}",
+                aionui_api_types::ALLOWED_TOOLS_KEY
+            ))
+        })
+    }
+
     async fn create_team_temp_workspace(&self, user_id: &str, team_id: &str) -> Result<String, TeamError> {
         self.conversation_service
             .create_team_temp_workspace(user_id, team_id)

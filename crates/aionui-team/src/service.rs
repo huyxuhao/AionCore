@@ -88,6 +88,18 @@ pub(crate) fn inherit_team_workspace(extra: &mut serde_json::Value, workspace: &
     }
 }
 
+/// Shape check of a team agent's list of allowed tools, reported under
+/// `field`. Whether the agent may have a list at all (aionrs only) is decided
+/// when its conversation is created.
+fn validate_agent_allowed_tools(value: Option<&serde_json::Value>, field: &str) -> Result<(), TeamError> {
+    match value {
+        Some(value) => aionui_api_types::parse_allowed_tools(value)
+            .map(drop)
+            .map_err(|reason| TeamError::InvalidRequest(format!("{field} {reason}"))),
+        None => Ok(()),
+    }
+}
+
 /// Why a member's model selection is being persisted. Decides whether a runtime
 /// that is mid-start may block the write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -773,6 +785,10 @@ impl TeamSessionService {
                     .into(),
             ));
         }
+        // Every list is checked before any member conversation exists.
+        for (index, agent) in req.agents.iter().enumerate() {
+            validate_agent_allowed_tools(agent.allowed_tools.as_ref(), &format!("agents[{index}].allowed_tools"))?;
+        }
 
         let shared_workspace = match req.workspace.as_deref() {
             Some(workspace) if !workspace.is_empty() => Some(validate_create_workspace_path(workspace)?),
@@ -962,6 +978,7 @@ impl TeamSessionService {
         team_id: &str,
         req: AddAgentRequest,
     ) -> Result<TeamAgentResponse, TeamError> {
+        validate_agent_allowed_tools(req.allowed_tools.as_ref(), "allowed_tools")?;
         let lock = self
             .add_agent_locks
             .entry(team_id.to_owned())
@@ -3485,6 +3502,7 @@ mod tests {
             name: name.into(),
             agents: vec![
                 aionui_api_types::TeamAgentInput {
+                    allowed_tools: None,
                     name: "Lead".into(),
                     role: "lead".into(),
                     backend: Some("acp".into()),
@@ -3493,6 +3511,7 @@ mod tests {
                     conversation_id: None,
                 },
                 aionui_api_types::TeamAgentInput {
+                    allowed_tools: None,
                     name: "Worker".into(),
                     role: "teammate".into(),
                     backend: Some("acp".into()),
@@ -3508,6 +3527,7 @@ mod tests {
     fn team_with_aionrs_worker_request(name: &str) -> aionui_api_types::CreateTeamRequest {
         let mut request = two_agent_team_request(name);
         request.agents.push(aionui_api_types::TeamAgentInput {
+            allowed_tools: None,
             name: "Butler".into(),
             role: "teammate".into(),
             backend: Some("aionrs".into()),
@@ -4641,6 +4661,7 @@ mod tests {
                 "user-test",
                 &created.id,
                 AddAgentRequest {
+                    allowed_tools: None,
                     name: "Worker".to_owned(),
                     role: "teammate".to_owned(),
                     backend: Some("acp".to_owned()),
@@ -4716,6 +4737,7 @@ mod tests {
             "user-test",
             &created.id,
             AddAgentRequest {
+                allowed_tools: None,
                 name: "Worker".to_owned(),
                 role: "teammate".to_owned(),
                 backend: Some("acp".to_owned()),
@@ -4759,6 +4781,7 @@ mod tests {
                 "user-test",
                 &created.id,
                 AddAgentRequest {
+                    allowed_tools: None,
                     name: "Worker".to_owned(),
                     role: "teammate".to_owned(),
                     backend: Some("acp".to_owned()),

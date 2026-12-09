@@ -138,6 +138,64 @@ pub struct AionrsBuildExtra {
     pub fork: Option<ForkSpec>,
 }
 
+/// `conversation.extra` key holding an aionrs agent's list of allowed tools.
+///
+/// Absent: the agent may use every registered tool. Present (even empty): the
+/// agent is offered, and may run, only the tools with these exact names.
+pub const ALLOWED_TOOLS_KEY: &str = "allowed_tools";
+
+/// Most names an allowed-tools list may hold.
+pub const ALLOWED_TOOLS_MAX_NAMES: usize = 200;
+
+/// Longest allowed tool name, in characters.
+pub const ALLOWED_TOOLS_MAX_NAME_CHARS: usize = 128;
+
+/// Validate an allowed-tools value and return its names.
+///
+/// The error is a reason without a subject (for example `"entry 0 is empty"`);
+/// callers prefix it with the field they report (`extra.allowed_tools`, ...).
+/// Reasons name positions, never tool names.
+pub fn parse_allowed_tools(value: &serde_json::Value) -> Result<Vec<String>, String> {
+    let entries = match value {
+        serde_json::Value::Null => return Err("must be an array of strings, not null".to_owned()),
+        serde_json::Value::Array(entries) => entries,
+        _ => return Err("must be an array of strings".to_owned()),
+    };
+    if entries.len() > ALLOWED_TOOLS_MAX_NAMES {
+        return Err(format!(
+            "has {} names; at most {ALLOWED_TOOLS_MAX_NAMES} are allowed",
+            entries.len()
+        ));
+    }
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let name = entry.as_str().ok_or_else(|| format!("entry {index} is not a string"))?;
+            if name.is_empty() {
+                return Err(format!("entry {index} is empty"));
+            }
+            if name.chars().count() > ALLOWED_TOOLS_MAX_NAME_CHARS {
+                return Err(format!(
+                    "entry {index} is longer than {ALLOWED_TOOLS_MAX_NAME_CHARS} characters"
+                ));
+            }
+            if name.chars().any(char::is_control) {
+                return Err(format!("entry {index} contains a control character"));
+            }
+            Ok(name.to_owned())
+        })
+        .collect()
+}
+
+/// Read the allowed-tools list from a stored `conversation.extra`, on its own.
+///
+/// `Ok(None)` when the key is absent. An unreadable value is an error, never
+/// "no list": callers must fail closed.
+pub fn allowed_tools_from_extra(extra: &serde_json::Value) -> Result<Option<Vec<String>>, String> {
+    extra.get(ALLOWED_TOOLS_KEY).map(parse_allowed_tools).transpose()
+}
+
 /// ACP model information returned by the ACP backend.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcpModelInfo {
@@ -219,6 +277,68 @@ mod tests {
         assert!(
             serialized.get("max_tokens").is_none(),
             "legacy max_tokens must be ignored, not re-serialized"
+        );
+    }
+
+    #[test]
+    fn allowed_tools_accepts_names_in_order_and_an_empty_list() {
+        use serde_json::json;
+        assert_eq!(
+            parse_allowed_tools(&json!(["Read", "team_send_message", "Read"])),
+            Ok(vec![
+                "Read".to_owned(),
+                "team_send_message".to_owned(),
+                "Read".to_owned()
+            ])
+        );
+        assert_eq!(parse_allowed_tools(&json!([])), Ok(Vec::new()));
+        let max: Vec<String> = (0..ALLOWED_TOOLS_MAX_NAMES).map(|i| format!("tool_{i}")).collect();
+        assert_eq!(parse_allowed_tools(&json!(max)).map(|names| names.len()), Ok(200));
+        let longest = "é".repeat(ALLOWED_TOOLS_MAX_NAME_CHARS);
+        assert!(
+            parse_allowed_tools(&json!([longest])).is_ok(),
+            "128 characters (not bytes) is the limit"
+        );
+    }
+
+    #[test]
+    fn allowed_tools_refuses_each_bad_shape_with_its_own_reason() {
+        use serde_json::json;
+        let too_many: Vec<String> = (0..201).map(|i| format!("tool_{i}")).collect();
+        let cases = [
+            (json!(null), "must be an array of strings, not null"),
+            (json!("Read"), "must be an array of strings"),
+            (json!({"Read": true}), "must be an array of strings"),
+            (json!(too_many), "has 201 names; at most 200 are allowed"),
+            (json!(["Read", 7]), "entry 1 is not a string"),
+            (json!([""]), "entry 0 is empty"),
+            (json!(["a".repeat(129)]), "entry 0 is longer than 128 characters"),
+            (json!(["Read", "bad\u{7}name"]), "entry 1 contains a control character"),
+            (json!(["new\nline"]), "entry 0 contains a control character"),
+        ];
+        for (value, reason) in cases {
+            assert_eq!(parse_allowed_tools(&value), Err(reason.to_owned()), "{value}");
+        }
+    }
+
+    #[test]
+    fn allowed_tools_from_extra_reads_the_key_on_its_own() {
+        use serde_json::json;
+        assert_eq!(allowed_tools_from_extra(&json!({"skills": []})), Ok(None));
+        assert_eq!(allowed_tools_from_extra(&json!("not an object")), Ok(None));
+        assert_eq!(
+            allowed_tools_from_extra(&json!({"allowed_tools": ["Read"], "max_turns": "not a number"})),
+            Ok(Some(vec!["Read".to_owned()])),
+            "a bad value in another key does not affect the list"
+        );
+        assert_eq!(
+            allowed_tools_from_extra(&json!({"allowed_tools": "Read"})),
+            Err("must be an array of strings".to_owned()),
+            "an unreadable stored list is an error, never no list"
+        );
+        assert_eq!(
+            allowed_tools_from_extra(&json!({"allowed_tools": null})),
+            Err("must be an array of strings, not null".to_owned())
         );
     }
 }

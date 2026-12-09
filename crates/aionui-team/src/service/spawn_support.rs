@@ -1054,6 +1054,7 @@ mod tests {
                 "user1",
                 &created.id,
                 aionui_api_types::AddAgentRequest {
+                    allowed_tools: None,
                     name: "Worker".into(),
                     role: "teammate".into(),
                     backend: None,
@@ -1108,6 +1109,7 @@ mod tests {
                 backend: "acp".into(),
                 model: "claude".into(),
                 assistant_id: None,
+                caller_conversation_id: "lead-conversation".into(),
             })
             .await
             .unwrap();

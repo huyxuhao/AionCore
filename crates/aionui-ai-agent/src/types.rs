@@ -165,6 +165,9 @@ pub struct AionrsResolvedConfig {
     pub runtime_env: Vec<(String, String)>,
     /// Prompt dump directory when development prompt dumps are enabled.
     pub prompt_dump_dir: Option<PathBuf>,
+    /// Exact names of the only tools the agent may be offered and may run
+    /// (aionrs `ToolPolicy::AllowOnly`). `None`: every registered tool.
+    pub allowed_tools: Option<Vec<String>>,
 }
 
 #[cfg(test)]

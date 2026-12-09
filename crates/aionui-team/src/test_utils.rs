@@ -1051,6 +1051,13 @@ pub(crate) mod workspace_harness {
             }))
         }
 
+        async fn conversation_allowed_tools(&self, conversation_id: &str) -> Result<Option<Vec<String>>, TeamError> {
+            match self.repo.get_extra(conversation_id) {
+                Some(extra) => aionui_api_types::allowed_tools_from_extra(&extra).map_err(TeamError::InvalidRequest),
+                None => Ok(None),
+            }
+        }
+
         async fn create_team_temp_workspace(&self, _user_id: &str, team_id: &str) -> Result<String, TeamError> {
             let path = self
                 .workspace_root
@@ -1785,6 +1792,7 @@ pub(crate) mod workspace_harness {
         CreateTeamRequest {
             name: name.into(),
             agents: vec![aionui_api_types::TeamAgentInput {
+                allowed_tools: None,
                 name: "Lead".into(),
                 role: "lead".into(),
                 backend: Some("acp".into()),

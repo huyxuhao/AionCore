@@ -57,6 +57,19 @@ pub struct TeamAgentInput {
     ///
     /// New Team creation requests must omit this field or set it to null/empty.
     pub conversation_id: Option<String>,
+    /// The agent's list of allowed tools, as sent (`None` when the key is
+    /// absent; `Some(Value::Null)` for an explicit `null`). Validated by the
+    /// team service and written into the member conversation's `extra`.
+    pub allowed_tools: Option<serde_json::Value>,
+}
+
+/// Keep a present field as `Some(value)` even when it is `null`, so the
+/// service can refuse `null` instead of reading it as "absent".
+fn deserialize_present<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    serde_json::Value::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,6 +82,8 @@ struct TeamAgentInputCompat {
     pub model: String,
     #[serde(default)]
     pub conversation_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub allowed_tools: Option<serde_json::Value>,
 }
 
 fn normalize_assistant_id(assistant_id: Option<String>) -> Option<String> {
@@ -93,6 +108,7 @@ impl<'de> Deserialize<'de> for TeamAgentInput {
             model: raw.model,
             assistant_id: Some(assistant_id),
             conversation_id: raw.conversation_id,
+            allowed_tools: raw.allowed_tools,
         })
     }
 }
@@ -131,6 +147,8 @@ pub struct AddAgentRequest {
     pub backend: Option<String>,
     pub model: String,
     pub assistant_id: Option<String>,
+    /// The agent's list of allowed tools, as sent; see [`TeamAgentInput::allowed_tools`].
+    pub allowed_tools: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,6 +164,8 @@ struct AddAgentRequestCompat {
     model: Option<String>,
     #[serde(default)]
     assistant_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    allowed_tools: Option<serde_json::Value>,
 }
 
 impl<'de> Deserialize<'de> for AddAgentRequest {
@@ -161,6 +181,7 @@ impl<'de> Deserialize<'de> for AddAgentRequest {
                 backend: None,
                 model: assistant.model,
                 assistant_id: assistant.assistant_id,
+                allowed_tools: assistant.allowed_tools,
             });
         }
 
@@ -176,6 +197,7 @@ impl<'de> Deserialize<'de> for AddAgentRequest {
             backend: None,
             model,
             assistant_id: Some(assistant_id),
+            allowed_tools: raw.allowed_tools,
         })
     }
 }
@@ -983,6 +1005,36 @@ mod tests {
         });
         let input: TeamAgentInput = serde_json::from_value(raw).unwrap();
         assert!(input.conversation_id.is_none());
+    }
+
+    #[test]
+    fn team_agent_allowed_tools_keeps_null_apart_from_absent() {
+        let agent = |extra: serde_json::Value| {
+            let mut raw = json!({"name": "Lead", "role": "lead", "model": "m", "assistant_id": "a"});
+            raw.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            raw
+        };
+        let absent: TeamAgentInput = serde_json::from_value(agent(json!({}))).unwrap();
+        assert_eq!(absent.allowed_tools, None);
+        let null: TeamAgentInput = serde_json::from_value(agent(json!({"allowed_tools": null}))).unwrap();
+        assert_eq!(null.allowed_tools, Some(serde_json::Value::Null));
+        let wrong: TeamAgentInput = serde_json::from_value(agent(json!({"allowed_tools": "Read"}))).unwrap();
+        assert_eq!(
+            wrong.allowed_tools,
+            Some(json!("Read")),
+            "the value is kept as sent for the service to refuse"
+        );
+
+        let flat: AddAgentRequest = serde_json::from_value(json!({
+            "name": "Worker", "role": "teammate", "model": "m", "assistant_id": "a", "allowed_tools": null
+        }))
+        .unwrap();
+        assert_eq!(flat.allowed_tools, Some(serde_json::Value::Null));
+        let nested: AddAgentRequest = serde_json::from_value(json!({
+            "assistant": {"name": "Worker", "role": "teammate", "model": "m", "assistant_id": "a", "allowed_tools": ["Read"]}
+        }))
+        .unwrap();
+        assert_eq!(nested.allowed_tools, Some(json!(["Read"])));
     }
 
     #[test]

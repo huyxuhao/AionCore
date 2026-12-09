@@ -14,6 +14,7 @@ use crate::message_cursor::{decode_message_cursor, encode_message_cursor};
 use crate::runtime_completion::RuntimeCompletionPublisher;
 use crate::runtime_persistence::{RuntimePersistenceCoordinator, RuntimeWriteKind};
 use crate::runtime_state::ConversationRuntimeStateService;
+use aionui_api_types::{ALLOWED_TOOLS_KEY, ChatFileRef, SessionRef, parse_allowed_tools};
 use aionui_api_types::{
     ASSISTANT_MCP_BINDING_CHANGED_EVENT, ApprovalCheckResponse, AssistantConversationOverridesRequest,
     AssistantMcpBindingChanged, CancelConversationResponse, CloneConversationRequest, ConfirmRequest,
@@ -27,7 +28,6 @@ use aionui_api_types::{
     UpdateConversationRequest, WebSocketMessage, assistant_avatar_response_value,
     assistant_avatar_response_value_with_version, assistant_mcp_binding_fingerprint,
 };
-use aionui_api_types::{ChatFileRef, SessionRef};
 use aionui_common::{
     AgentKillReason, AgentType, ConversationSource, ConversationStatus, ErrorChain, MessageType, OnConversationDelete,
     OnConversationTurnCancelled, PaginatedResult, TurnCancelCause, WorkspacePathValidationError, generate_short_id,
@@ -1101,6 +1101,10 @@ impl ConversationService {
                 ),
             });
         }
+
+        // A list of allowed tools limits an aionrs agent only. On any other
+        // type it is refused, never stored and silently ignored.
+        validate_create_allowed_tools(&extra, effective_type)?;
 
         // aionrs source-of-truth rule: top-level `model` wins. If an older client
         // still packs `extra.model`, strip it before persist so the stored row
@@ -2284,6 +2288,18 @@ impl ConversationService {
             .ok_or_else(|| ConversationError::NotFound { id: id.to_owned() })?;
 
         let existing_type: AgentType = string_to_enum(&existing.r#type)?;
+
+        // The list of allowed tools is fixed at creation: it can be neither
+        // changed nor added nor removed afterwards.
+        if req
+            .extra
+            .as_ref()
+            .is_some_and(|incoming| incoming.get(ALLOWED_TOOLS_KEY).is_some())
+        {
+            return Err(ConversationError::BadRequest {
+                reason: format!("extra.{ALLOWED_TOOLS_KEY} is immutable post-creation"),
+            });
+        }
 
         // Snapshot invariant: once written at create time, `extra.skills`
         // must not be re-shaped by PATCH. The frontend must clone the
@@ -5819,6 +5835,26 @@ fn prompt_capability_view(capabilities: &serde_json::Value) -> Option<PromptCapa
         image: prompt.get("image").and_then(|v| v.as_bool()).unwrap_or(false),
         audio: prompt.get("audio").and_then(|v| v.as_bool()).unwrap_or(false),
     })
+}
+
+/// Create-time rule for `extra.allowed_tools`: only on an aionrs conversation,
+/// and only a valid list. Absent: nothing to check.
+fn validate_create_allowed_tools(extra: &serde_json::Value, agent_type: AgentType) -> Result<(), ConversationError> {
+    let Some(value) = extra.get(ALLOWED_TOOLS_KEY) else {
+        return Ok(());
+    };
+    if agent_type != AgentType::Aionrs {
+        return Err(ConversationError::BadRequest {
+            reason: format!(
+                "extra.{ALLOWED_TOOLS_KEY} is only accepted for aionrs conversations; this conversation is {}",
+                agent_type.serde_name()
+            ),
+        });
+    }
+    parse_allowed_tools(value).map_err(|reason| ConversationError::BadRequest {
+        reason: format!("extra.{ALLOWED_TOOLS_KEY} {reason}"),
+    })?;
+    Ok(())
 }
 
 fn merge_json(base: &mut serde_json::Value, patch: &serde_json::Value) {

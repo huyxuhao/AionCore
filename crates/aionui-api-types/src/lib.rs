@@ -49,8 +49,9 @@ pub use acp::{
 };
 pub use acp_prompt_hook::AcpPromptHookWarningPayload;
 pub use agent_build_extra::{
-    AcpBuildExtra, AcpModelInfo, AionrsBuildExtra, ForkSpec, SessionMcpServer, SessionMcpTransport,
-    SlashCommandCompletionBehavior, SlashCommandItem,
+    ALLOWED_TOOLS_KEY, ALLOWED_TOOLS_MAX_NAME_CHARS, ALLOWED_TOOLS_MAX_NAMES, AcpBuildExtra, AcpModelInfo,
+    AionrsBuildExtra, ForkSpec, SessionMcpServer, SessionMcpTransport, SlashCommandCompletionBehavior,
+    SlashCommandItem, allowed_tools_from_extra, parse_allowed_tools,
 };
 pub use agent_discovery::{
     AgentEnvEntry, AgentHandshake, AgentLogoEntry, AgentManagementRow, AgentManagementStatus, AgentMetadata,
