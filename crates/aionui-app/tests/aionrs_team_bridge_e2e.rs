@@ -104,10 +104,11 @@ async fn aionrs_team_message_travels_lead_to_member_and_back() {
     let lead_requests = lead.stub.requests().await;
     let member_requests = member.stub.requests().await;
 
-    // Exact counts: no extra call (an extra call would have met the script's
-    // end or an unexpected turn). Lead: the user message (tool call + its
-    // result), the member's answer, and the settle wake after the member's
-    // turn. Member: the lead's message (tool call + its result).
+    // Exact counts: no extra call (an extra call would get one of the spare
+    // text replies and show up here as one request too many). Lead: the user
+    // message (tool call + its result), the member's answer, and the settle
+    // wake after the member's turn. Member: the lead's message (tool call +
+    // its result).
     assert_eq!(
         member_requests.len(),
         2,

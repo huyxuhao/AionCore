@@ -15,7 +15,8 @@
 
 use std::time::Duration;
 
-use aionui_app::{AppConfig, AppServices, create_router};
+use aionui_app::{AppConfig, AppServices, create_router_with_runtime};
+use aionui_team::TeamSessionService;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -73,6 +74,8 @@ pub struct LiveTeamAgent {
 pub struct LiveTeam {
     pub router: axum::Router,
     pub services: AppServices,
+    /// The router's own team service, for calls a test makes in-process.
+    pub team_service: std::sync::Arc<TeamSessionService>,
     pub token: String,
     pub csrf: String,
     pub team_id: String,
@@ -106,7 +109,8 @@ impl LiveTeam {
         )
         .await
         .unwrap();
-        let mut router = create_router(&services).await.expect("build router");
+        let (mut router, runtime) = create_router_with_runtime(&services).await.expect("build router");
+        let team_service = runtime.team_service;
         let serve_router = router.clone();
         let server = tokio::spawn(async move {
             axum::serve(listener, serve_router).await.unwrap();
@@ -195,6 +199,7 @@ impl LiveTeam {
         Self {
             router,
             services,
+            team_service,
             token,
             csrf,
             team_id,
@@ -219,8 +224,9 @@ impl LiveTeam {
             .expect("team has a lead")
     }
 
-    /// `POST /api/teams/{id}/session`: attach every agent (this builds the
-    /// aionrs agents and spawns their bridge processes).
+    /// `POST /api/teams/{id}/session`: start the team session. The lead's
+    /// aionrs agent (and its bridge process) is built now; a member's is built
+    /// when it is first woken.
     pub async fn start_session(&self) {
         let response = self
             .router
