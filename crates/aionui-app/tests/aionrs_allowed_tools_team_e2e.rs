@@ -8,8 +8,10 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
+use aionui_ai_agent::AgentInstance;
 use aionui_team::TeamError;
 use aionui_team::session::SpawnAgentRequest;
 use axum::http::StatusCode;
@@ -253,6 +255,82 @@ async fn t4b_an_empty_team_list_offers_no_tool_at_all() {
     team.stop().await;
 }
 
+/// `POST /api/teams/{id}/agents` with a valid list: the added member's
+/// conversation stores it, and the member is offered only those tools.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t4c_an_agent_added_with_a_list_is_limited_to_it() {
+    let team = LiveTeam::create(vec![TeamAgentSpec::lead("Lead")]).await;
+    // The added member gets its own provider and stub, through its own model.
+    let added_stub = ProviderStub::start().await;
+    seed_anthropic_provider(
+        &team.router,
+        &team.token,
+        &team.csrf,
+        &added_stub,
+        &["stub-model-added"],
+    )
+    .await;
+    for _ in 0..6 {
+        added_stub.push(Reply::text("added answer", None));
+    }
+    // The lead may be woken when the member's turn ends.
+    for _ in 0..4 {
+        team.lead().stub.push(Reply::text("lead done", None));
+    }
+    team.start_session().await;
+
+    let (status, added) = call(
+        &team,
+        "POST",
+        &format!("/api/teams/{}/agents", team.team_id),
+        json!({
+            "name": "Added",
+            "role": "teammate",
+            "model": "stub-model-added",
+            "assistant_id": TEAM_ASSISTANT_ID,
+            "allowed_tools": [SEND],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "add agent: {added}");
+    let slot_id = added["data"]["slot_id"].as_str().expect("slot_id").to_owned();
+    let conversation_id = added["data"]["conversation_id"]
+        .as_str()
+        .expect("conversation_id")
+        .to_owned();
+    assert_eq!(stored_list(&team, &conversation_id).await, json!([SEND]));
+
+    // Adding a member to a running team sends it a welcome message, which
+    // wakes it once; wait for that turn, so the direct message below is a
+    // second, separate turn.
+    wait_for_request_containing(&added_stub, "You were manually added", TIMEOUT).await;
+    wait_until_quiet(&[&added_stub], QUIET, TIMEOUT).await;
+    let (status, sent) = call(
+        &team,
+        "POST",
+        &format!("/api/teams/{}/agents/{slot_id}/messages", team.team_id),
+        json!({"content": "hello added member"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "message to the added member: {sent}");
+    wait_for_request_containing(&added_stub, "hello added member", TIMEOUT).await;
+    wait_until_quiet(&[&added_stub, &team.lead().stub], QUIET, TIMEOUT).await;
+
+    let requests = added_stub.requests().await;
+    assert_eq!(requests.len(), 2, "the welcome turn and the message turn");
+    assert!(body_text(&requests[0]).contains("You were manually added"));
+    assert!(body_text(&requests[1]).contains("hello added member"));
+    for (index, request) in requests.iter().enumerate() {
+        assert_eq!(
+            request.tool_names(),
+            names(&[SEND]),
+            "request {index}: only its list is offered"
+        );
+    }
+
+    team.stop().await;
+}
+
 // ── T5c: the list survives a team runtime rebuild ────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -265,6 +343,12 @@ async fn t5c_team_agent_list_survives_a_runtime_restart() {
     team.send_to_lead("first question").await;
     wait_for_request_containing(&lead.stub, "first question", TIMEOUT).await;
     wait_until_quiet(&[&lead.stub], QUIET, TIMEOUT).await;
+    // Held until the end, so the rebuilt agent cannot reuse this one's address.
+    let old_agent = team
+        .services
+        .worker_task_manager
+        .get_task(&lead.conversation_id)
+        .expect("the agent of the first turn");
 
     // Force-rebuild the member runtime through the shared attach path.
     let (status, restarted) = call(
@@ -291,6 +375,18 @@ async fn t5c_team_agent_list_survives_a_runtime_restart() {
         body_text(&requests[1]).contains("first answer"),
         "the rebuilt agent resumed its session"
     );
+    let new_agent = team
+        .services
+        .worker_task_manager
+        .get_task(&lead.conversation_id)
+        .expect("the agent of the second turn");
+    match (&old_agent, &new_agent) {
+        (AgentInstance::Aionrs(old), AgentInstance::Aionrs(new)) => {
+            assert!(!Arc::ptr_eq(old, new), "the second turn ran on a rebuilt agent");
+        }
+        _ => panic!("both turns must run on aionrs agents"),
+    }
+    drop(old_agent);
 
     team.stop().await;
 }
