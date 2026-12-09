@@ -14,6 +14,7 @@ use aionui_file::FileService;
 use aionui_system::VersionCheckService;
 
 pub mod provider_stub;
+pub mod team_harness;
 
 pub async fn build_app() -> (axum::Router, AppServices) {
     let db = aionui_db::init_database_memory().await.unwrap();
