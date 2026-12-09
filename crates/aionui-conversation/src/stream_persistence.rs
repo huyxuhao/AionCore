@@ -128,7 +128,7 @@ impl StreamPersistenceAdapter {
                 broadcaster.clone(),
                 persistence.clone(),
             )
-            .publish(&self.conversation_id, turn_id, runtime)
+            .publish(&self.conversation_id, turn_id, runtime, None)
             .await;
             return;
         }
