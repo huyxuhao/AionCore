@@ -1,0 +1,81 @@
+[
+  {
+    "name": "message.userCreated",
+    "data": {
+      "user_id": "<masked>",
+      "conversation_id": "<masked>",
+      "msg_id": "<masked>",
+      "content": "question",
+      "position": "right",
+      "status": "finish",
+      "hidden": false,
+      "created_at": "<masked>"
+    }
+  },
+  {
+    "name": "message.stream",
+    "data": {
+      "conversation_id": "<masked>",
+      "msg_id": "<masked>",
+      "turn_id": "<masked>",
+      "type": "start",
+      "data": {
+        "session_id": null
+      },
+      "hidden": false,
+      "user_id": "<masked>",
+      "backend_turn_id": "<masked>"
+    }
+  },
+  {
+    "name": "message.stream",
+    "data": {
+      "conversation_id": "<masked>",
+      "msg_id": "<masked>",
+      "turn_id": "<masked>",
+      "type": "content",
+      "data": {
+        "content": "answer"
+      },
+      "hidden": false,
+      "user_id": "<masked>",
+      "backend_turn_id": "<masked>"
+    }
+  },
+  {
+    "name": "message.stream",
+    "data": {
+      "conversation_id": "<masked>",
+      "msg_id": "<masked>",
+      "turn_id": "<masked>",
+      "type": "finish",
+      "data": {
+        "session_id": null
+      },
+      "hidden": false,
+      "user_id": "<masked>",
+      "backend_turn_id": "<masked>"
+    }
+  },
+  {
+    "name": "turn.completed",
+    "data": {
+      "user_id": "<masked>",
+      "conversation_id": "<masked>",
+      "session_id": "<masked>",
+      "turn_id": "<masked>",
+      "status": "finished",
+      "canSendMessage": true,
+      "runtime": {
+        "state": "idle",
+        "can_send_message": true,
+        "has_task": true,
+        "task_status": "finished",
+        "is_processing": false,
+        "pending_confirmations": 0,
+        "turn_id": null,
+        "supports_midturn_delivery": false
+      }
+    }
+  }
+]
