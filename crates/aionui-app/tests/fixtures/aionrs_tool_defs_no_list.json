@@ -1,0 +1,214 @@
+[
+  {
+    "name": "Read",
+    "description": "Reads a file from the local filesystem. Returns content with line numbers.\n\nUsage:\n- The file_path parameter must be an absolute path, not a relative path.\n- By default, it reads the entire file. Use offset and limit for partial reads on large files.\n- Results are returned with line numbers (1-based) followed by a tab and the line content.\n- Binary files return \"(binary file, N bytes)\" instead of content.\n- This tool can only read files, not directories. To list a directory, use ExecCommand with ls.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "file_path": {
+          "type": "string",
+          "description": "The absolute path to the file to read"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Line number to start reading from (0-based)"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Maximum number of lines to read"
+        }
+      },
+      "required": [
+        "file_path"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    }
+  },
+  {
+    "name": "Write",
+    "description": "Writes content to a file, creating parent directories if needed.\n\nUsage:\n- This tool overwrites the existing file completely (not append).\n- If the file already exists, you must use Read first to see its current content.\n- Prefer Edit over Write for modifying existing files — Edit only sends the diff.\n- Use Write only for creating new files or complete rewrites.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "file_path": {
+          "type": "string",
+          "description": "The absolute path to the file to write"
+        },
+        "content": {
+          "type": "string",
+          "description": "The content to write to the file"
+        }
+      },
+      "required": [
+        "file_path",
+        "content"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    }
+  },
+  {
+    "name": "Edit",
+    "description": "Performs exact string replacements in files.\n\nUsage:\n- You must use the Read tool first before editing a file.\n- The old_string must be unique in the file. If multiple matches exist, the edit will fail. Provide more surrounding context to make it unique, or use replace_all to change every occurrence.\n- Use replace_all for renaming variables or replacing all instances of a string.\n- Prefer Edit over Write for modifying existing files — Edit only sends the diff.\n- When matching text from Read output, preserve the exact indentation (tabs/spaces).",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "file_path": {
+          "type": "string",
+          "description": "The absolute path to the file to modify"
+        },
+        "old_string": {
+          "type": "string",
+          "description": "The text to replace"
+        },
+        "new_string": {
+          "type": "string",
+          "description": "The replacement text"
+        },
+        "replace_all": {
+          "type": "boolean",
+          "description": "Replace all occurrences (default false)"
+        }
+      },
+      "required": [
+        "file_path",
+        "old_string",
+        "new_string"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    }
+  },
+  {
+    "name": "ExecCommand",
+    "description": "Executes a shell command and returns its output.\n\nIMPORTANT: Do NOT use ExecCommand when a dedicated tool is available:\n- File search: use Glob (not find or ls)\n- Content search: use Grep (not grep or rg)\n- Read files: use Read (not cat, head, or tail)\n- Edit files: use Edit (not sed or awk)\n- Write files: use Write (not echo or cat with heredoc)\n\n# Instructions\n- Use absolute paths to avoid working directory confusion.\n- When issuing multiple independent commands, make parallel tool calls instead of chaining them. Use `&&` only when commands depend on each other.\n- You may specify an optional timeout in milliseconds (default 120000, max 600000).\n\n# Git safety\n- Never force push, reset --hard, or use --no-verify unless explicitly asked.\n- Prefer creating new commits over amending existing ones.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "cmd": {
+          "type": "string",
+          "description": "The command to execute"
+        },
+        "shell": {
+          "type": "string",
+          "description": "Optional shell override: auto, powershell, pwsh, cmd, bash, zsh, sh, or an executable path"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout in milliseconds (default 120000, max 600000)"
+        }
+      },
+      "required": [
+        "cmd"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    }
+  },
+  {
+    "name": "Grep",
+    "description": "Searches file contents using regex patterns (powered by ripgrep).\n\nIMPORTANT: ALWAYS use this Grep tool for content search. NEVER run grep or rg as a ExecCommand command.\n\n- Supports full regex syntax (e.g., \"log.*Error\", \"fn\\\\s+\\\\w+\").\n- Use the glob parameter to filter by file pattern (e.g., \"*.rs\").\n- Output is truncated to 250 lines.\n- Set case_insensitive to true for case-insensitive search.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "The regex pattern to search for"
+        },
+        "path": {
+          "type": "string",
+          "description": "Directory to search in (default: cwd)"
+        },
+        "glob": {
+          "type": "string",
+          "description": "File filter pattern, e.g. \"*.rs\""
+        },
+        "case_insensitive": {
+          "type": "boolean",
+          "description": "Case insensitive search"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    }
+  },
+  {
+    "name": "Glob",
+    "description": "Fast file pattern matching tool that works with any codebase size.\n\n- Supports glob patterns like \"**/*.rs\" or \"src/**/*.ts\".\n- Returns matching file paths sorted by modification time (newest first).\n- Returns at most 100 results. Only returns files, not directories.\n- The path parameter defaults to the current working directory.\n- Use this tool when you need to find files by name or extension patterns.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "Glob pattern, e.g. \"**/*.rs\""
+        },
+        "path": {
+          "type": "string",
+          "description": "Root directory (default: cwd)"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    }
+  },
+  {
+    "name": "Skill",
+    "description": "Invoke a named skill by name. Use the skill name exactly as listed in the system prompt. Optionally pass arguments as a single string.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "skill": {
+          "type": "string",
+          "description": "The skill name. E.g., \"commit\", \"review-pr\", or \"pdf\""
+        },
+        "args": {
+          "type": "string",
+          "description": "Optional arguments for the skill"
+        }
+      },
+      "required": [
+        "skill"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    }
+  },
+  {
+    "name": "Spawn",
+    "description": "(Deferred) Spawn one or more sub-agents to handle tasks in parallel. Each sub-agent has its own conversation context and tool access.… — Use ToolSearch to load full schema before calling.",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    }
+  },
+  {
+    "name": "EnterPlanMode",
+    "description": "(Deferred) Enter plan mode to focus on reading code and creating an implementation plan. While in plan mode, only read-only tools are available. Use ExitPlanMode when your plan is ready. — Use ToolSearch to load full schema before calling.",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    }
+  },
+  {
+    "name": "ToolSearch",
+    "description": "Search for deferred tools and load their full schema. Use this before calling any deferred tool.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Tool name or keyword to search for"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "cache_control": {
+      "type": "ephemeral"
+    }
+  }
+]

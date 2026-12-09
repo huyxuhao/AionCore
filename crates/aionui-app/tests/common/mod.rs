@@ -13,9 +13,27 @@ use aionui_extension::{ExternalPathsManager, SkillPaths, SkillRouterState};
 use aionui_file::FileService;
 use aionui_system::VersionCheckService;
 
+pub mod provider_stub;
+
 pub async fn build_app() -> (axum::Router, AppServices) {
     let db = aionui_db::init_database_memory().await.unwrap();
     let services = AppServices::from_config(db, &AppConfig::default()).await.unwrap();
+    let router = create_router(&services).await.expect("build router");
+    (router, services)
+}
+
+/// Build an app whose data and work directories are `root` (a test-owned temp
+/// directory), for tests that run a real agent and write sessions/workspaces.
+pub async fn build_app_in(root: &std::path::Path) -> (axum::Router, AppServices) {
+    let db = aionui_db::init_database_memory().await.unwrap();
+    let config = AppConfig {
+        data_dir: root.join("data"),
+        work_dir: root.join("work"),
+        ..Default::default()
+    };
+    std::fs::create_dir_all(&config.data_dir).unwrap();
+    std::fs::create_dir_all(&config.work_dir).unwrap();
+    let services = AppServices::from_config(db, &config).await.unwrap();
     let router = create_router(&services).await.expect("build router");
     (router, services)
 }
