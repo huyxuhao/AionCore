@@ -66,8 +66,10 @@ fn normalise(value: &mut Value) {
     }
 }
 
-/// Every event of `conversation_id` from now until its `turn.completed`, as
-/// `{name, data}` values.
+/// Every event on the app's event bus from now until the `turn.completed` of
+/// `conversation_id`, as `{name, data}` values. Nothing is filtered: the bus
+/// carries every frame any WebSocket client can receive, so a frame added
+/// anywhere during the turn, with or without a conversation id, shows up here.
 async fn collect_turn_events(
     events: &mut broadcast::Receiver<WebSocketMessage<Value>>,
     conversation_id: &str,
@@ -76,10 +78,7 @@ async fn collect_turn_events(
     let collect = async {
         loop {
             let event = events.recv().await.expect("event bus open");
-            if event.data["conversation_id"] != conversation_id {
-                continue;
-            }
-            let done = event.name == "turn.completed";
+            let done = event.name == "turn.completed" && event.data["conversation_id"] == conversation_id;
             seen.push(json!({ "name": event.name, "data": event.data }));
             if done {
                 break;
@@ -111,7 +110,7 @@ fn assert_matches_golden(file: &str, mut seen: Vec<Value>) {
     if std::env::var_os(GOLDEN_ENV).is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&seen).unwrap())).unwrap();
-        eprintln!("recorded {}", path.display());
+        panic!("golden recorded at {}; rerun without {GOLDEN_ENV}", path.display());
     }
     let golden: Value = serde_json::from_str(
         &std::fs::read_to_string(&path)
