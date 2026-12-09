@@ -1,0 +1,1 @@
+Tool '{tool}' is not available in this runtime. Use an available tool or answer in text.
